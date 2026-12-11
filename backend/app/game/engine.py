@@ -4,7 +4,7 @@ import random
 import uuid
 import logging
 from collections import Counter
-from itertools import combinations
+from itertools import combinations, islice
 
 from app.game.deck import build_deck
 from app.game.rules import (
@@ -25,11 +25,15 @@ from app.game.rules import (
 )
 from app.llm.client import LLMClient
 from app.llm.prompt import compact_prompt
-from app.models import AIConfig, Action, Card, CardName, CreateGameRequest, GameState, PendingResponse, Player
+from app.models import Action, Card, CardName, CreateGameRequest, GameState, PendingResponse, Player
 from app.storage.events import game_events
 
 
 logger = logging.getLogger(__name__)
+
+
+class AutoAdvanceLimitError(RuntimeError):
+    """Automatic play exhausted its budget before reaching a human decision."""
 
 
 class GameEngine:
@@ -211,6 +215,9 @@ class GameEngine:
             await self.step_ai(state)
             steps += 1
         self.refresh_legal_actions(state)
+        actor = self._actor_waiting_for_action(state)
+        if not state.winner and actor is not None and not actor.is_human:
+            raise AutoAdvanceLimitError("自动推进达到步数上限，请重试")
 
     async def step_ai(self, state: GameState) -> str:
         self._normalize_open_state(state)
@@ -236,7 +243,7 @@ class GameEngine:
         elif actor.ai_config:
             payload = compact_prompt(state, actor, legal)
             chosen = await self.llm_client.choose_action(actor.ai_config, payload, legal, state.ai_timeout_seconds)
-        if chosen is None:
+        if not any(action.action_id == chosen for action in legal):
             chosen = self._default_action_id(legal, state, actor)
             self._event(state, f"{actor.name} 使用默认动作")
         self.execute_action(state, chosen)
@@ -316,11 +323,11 @@ class GameEngine:
             if required <= 0:
                 return [Action(action_id="discard:none", type="discard_cards", target_card_ids=[], label="无需弃牌")]
             actions: list[Action] = []
-            for combo in combinations(player.hand, required):
+            for combo in islice(combinations(player.hand, required), 120):
                 card_ids = [card.id for card in combo]
                 names = "、".join(self._card_brief(card) for card in combo)
                 actions.append(Action(action_id=f"discard:{','.join(card_ids)}", type="discard_cards", target_card_ids=card_ids, label=f"弃置 {names}"))
-            return actions[:120]
+            return actions
         return []
 
     def _play_card(self, state: GameState, action: Action) -> None:

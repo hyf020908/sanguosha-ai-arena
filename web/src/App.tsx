@@ -10,7 +10,10 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [streamError, setStreamError] = useState<string | null>(null);
+
   useEffect(() => {
+    setStreamError(null);
     if (!gameId) {
       return undefined;
     }
@@ -18,12 +21,13 @@ export default function App() {
     source.addEventListener('state', (event) => {
       try {
         setState(JSON.parse((event as MessageEvent).data) as GameState);
+        setStreamError(null);
       } catch {
-        setError('实时状态解析失败');
+        setStreamError('实时状态解析失败');
       }
     });
     source.onerror = () => {
-      setError('实时状态连接中断，仍可手动操作刷新');
+      setStreamError('实时连接中断，正在重新连接');
     };
     return () => {
       source.close();
@@ -63,7 +67,7 @@ export default function App() {
 
   return (
     <div className="app-root">
-      {error ? <div className="error-banner">{error}</div> : null}
+      {(error || streamError) && <div className="error-banner">{error || streamError}</div>}
       {state ? (
         <GameBoard
           state={state}

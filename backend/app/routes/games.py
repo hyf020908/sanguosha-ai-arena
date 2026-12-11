@@ -5,7 +5,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.game.engine import GameEngine
+from app.game.engine import AutoAdvanceLimitError, GameEngine
 from app.game.state import public_state_for_human
 from app.models import CreateGameRequest, SubmitActionRequest
 from app.storage.events import game_events
@@ -13,17 +13,21 @@ from app.storage.memory import games
 
 router = APIRouter(prefix="/api/games", tags=["games"])
 engine = GameEngine()
+_advancing_games: set[str] = set()
 
 
 @router.post("")
 async def create_game(request: CreateGameRequest) -> dict:
     try:
         state = engine.create_game(request)
-        games[state.game_id] = state
         await engine.auto_advance_until_human(state)
         engine.refresh_legal_actions(state)
         game_events.publish_state(state)
-        return {"game_id": state.game_id, "state": public_state_for_human(state)}
+        result = public_state_for_human(state)
+        games[state.game_id] = state
+        return {"game_id": state.game_id, "state": result}
+    except AutoAdvanceLimitError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -80,17 +84,31 @@ async def get_legal_actions(game_id: str) -> dict:
 @router.post("/{game_id}/actions")
 async def submit_action(game_id: str, request: SubmitActionRequest) -> dict:
     state = _get_state(game_id)
+    if game_id in _advancing_games:
+        raise HTTPException(status_code=409, detail="对局正在推进，请稍后再试")
+    if _human_actor_or_none(state) is None:
+        raise HTTPException(status_code=400, detail="当前不是人类操作时机")
+    previous = state.model_copy(deep=True)
+    _advancing_games.add(game_id)
+    committed = False
     try:
-        actor = _human_actor_or_none(state)
-        if actor is None:
-            raise ValueError("当前不是人类操作时机")
-        engine.execute_action(state, request.action_id)
+        try:
+            engine.execute_action(state, request.action_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         await engine.auto_advance_until_human(state)
         engine.refresh_legal_actions(state)
+        result = public_state_for_human(state)
         game_events.publish_state(state)
-        return public_state_for_human(state)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        committed = True
+        return result
+    except AutoAdvanceLimitError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        _advancing_games.discard(game_id)
+        if not committed:
+            games[game_id] = previous
+            game_events.publish_state(previous)
 
 
 def _get_state(game_id: str):

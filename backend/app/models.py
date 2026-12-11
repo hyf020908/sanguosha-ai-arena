@@ -163,7 +163,7 @@ class CreateGameRequest(BaseModel):
             if isinstance(value, bool):
                 return 30
             timeout = int(float(value)) if value is not None else 30
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 30
         return timeout if 10 <= timeout <= 120 else 30
 

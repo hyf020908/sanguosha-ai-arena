@@ -59,7 +59,7 @@ export function GameBoard({ state, loading, onAction, onNewGame }: Props) {
         </div>
         <div className="header-actions">
           <div className="deck-info">牌堆 {state.deck_count} · 弃牌 {state.discard_count}</div>
-          <button className="secondary-button" onClick={onNewGame}>新建游戏</button>
+          <button className="secondary-button" disabled={loading} onClick={onNewGame}>新建游戏</button>
         </div>
       </header>
 

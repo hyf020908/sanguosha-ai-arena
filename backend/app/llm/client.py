@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -54,17 +55,20 @@ class LLMClient:
             )
             try:
                 async with httpx.AsyncClient(timeout=float(timeout_seconds), trust_env=False) as client:
-                    response = await client.post(
-                        url,
-                        headers={"Authorization": f"Bearer {config.api_key}"},
-                        json=body,
+                    response = await asyncio.wait_for(
+                        client.post(
+                            url,
+                            headers={"Authorization": f"Bearer {config.api_key}"},
+                            json=body,
+                        ),
+                        timeout=timeout_seconds,
                     )
                     response.raise_for_status()
                 response_payload = response.json()
                 content = response_payload["choices"][0]["message"]["content"]
                 data = json.loads(content)
-                action_id = data.get("action_id")
-                if action_id in legal_ids:
+                action_id = data.get("action_id") if isinstance(data, dict) else None
+                if isinstance(action_id, str) and action_id in legal_ids:
                     logger.info(
                         "AI action request success: ai=%s model=%s attempt=%s action_id=%s latency_ms=%s",
                         config.name,
@@ -96,7 +100,7 @@ class LLMClient:
                     _safe_preview(exc.response.text, config.api_key),
                     exc_info=True,
                 )
-            except httpx.RequestError as exc:
+            except (httpx.RequestError, asyncio.TimeoutError) as exc:
                 logger.warning(
                     "AI network error: ai=%s model=%s url=%s attempt=%s error_type=%s latency_ms=%s error=%s",
                     config.name,
@@ -121,7 +125,7 @@ class LLMClient:
                     _safe_preview(raw_content, config.api_key),
                     exc_info=True,
                 )
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
                 raw_response = locals().get("response_payload", None)
                 logger.warning(
                     "AI response schema error: ai=%s model=%s url=%s attempt=%s error_type=%s latency_ms=%s error=%s response=%s",

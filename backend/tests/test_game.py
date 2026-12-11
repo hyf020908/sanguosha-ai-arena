@@ -862,3 +862,41 @@ def test_health_api():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_cancelled_action_restores_game_and_releases_busy_flag(monkeypatch):
+    from fastapi import HTTPException
+
+    from app.models import SubmitActionRequest
+    from app.routes import games as routes
+
+    engine, state = make_game()
+    force_human_play(engine, state)
+    before = state.model_copy(deep=True)
+    monkeypatch.setitem(routes.games, state.game_id, state)
+    request = SubmitActionRequest(action_id="end_phase")
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def delayed_advance(_state):
+            started.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(routes.engine, "auto_advance_until_human", delayed_advance)
+        pending = asyncio.create_task(routes.submit_action(state.game_id, request))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        with pytest.raises(HTTPException) as exc:
+            await routes.submit_action(state.game_id, request)
+        assert exc.value.status_code == 409
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert routes.games[state.game_id] == before
+        assert state.game_id not in routes._advancing_games
+
+    asyncio.run(scenario())
+
+
+def test_infinite_timeout_uses_default():
+    assert CreateGameRequest(ai_players=[], ai_timeout_seconds="1e999").ai_timeout_seconds == 30
